@@ -27,8 +27,6 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
       "time"               => start_time.to_i,
       "cpu"                => 0.50,
       "memused"            => 536_870_912,
-      "memtotal"           => 1_073_741_824,
-      "memavailable"       => 2_097_152,
       "diskread"           => 2048,
       "diskwrite"          => 1024,
       "netin"              => 4096,
@@ -39,10 +37,7 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
       "pressurememoryfull" => 5,
       "pressureiosome"     => 15,
       "pressureiofull"     => 3,
-      "loadavg"            => 1.5,
-      "swapused"           => 1_048_576,
-      "swaptotal"          => 4_194_304,
-      "iowait"             => 0.25
+      "swapused"           => 1_048_576
     }
   end
 
@@ -67,42 +62,27 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
       timestamp = start_time.iso8601
 
       expect(values["cpu_usage_rate_average"][timestamp]).to eq(50.0)
-      expect(values["mem_usage_absolute_average"][timestamp]).to eq(50.0)
-
+      expect(values["mem_usage_absolute_average"][timestamp]).to eq(512.0)
       expect(values["disk_usage_rate_average"][timestamp]).to eq(3.0)
-      expect(values["disk_read_usage_rate_average"][timestamp]).to eq(2.0)
-      expect(values["disk_write_usage_rate_average"][timestamp]).to eq(1.0)
-
       expect(values["net_usage_rate_average"][timestamp]).to eq(6.0)
-      expect(values["net_in_usage_rate_average"][timestamp]).to eq(4.0)
-      expect(values["net_out_usage_rate_average"][timestamp]).to eq(2.0)
-
       expect(values["cpu_pressure_some_average"][timestamp]).to eq(10.0)
       expect(values["cpu_pressure_full_average"][timestamp]).to eq(2.0)
       expect(values["memory_pressure_some_average"][timestamp]).to eq(20.0)
       expect(values["memory_pressure_full_average"][timestamp]).to eq(5.0)
       expect(values["io_pressure_some_average"][timestamp]).to eq(15.0)
       expect(values["io_pressure_full_average"][timestamp]).to eq(3.0)
-
-      expect(values["memory_available_average"][timestamp]).to eq(2.0)
-      expect(values["sys_load_average"][timestamp]).to eq(1.5)
       expect(values["mem_swapped_absolute_average"][timestamp]).to eq(1.0)
-      expect(values["mem_swaptotal_absolute_average"][timestamp]).to eq(4.0)
-      expect(values["cpu_iowait_rate_average"][timestamp]).to eq(25.0)
     end
 
     it "calculates memory usage for a VM" do
-      vm_data = rrd_data.merge(
-        "mem"    => 2_147_483_648,
-        "maxmem" => 4_294_967_296
-      )
+      vm_data = rrd_data.merge("mem" => 2_147_483_648)
 
       capture.instance_variable_set(:@perf_target, vm)
       allow(capture).to receive(:fetch_rrd_data).and_return([vm_data])
 
       _counters, values = capture.perf_capture_data(start_time, end_time)
 
-      expect(values["mem_usage_absolute_average"][start_time.iso8601]).to eq(50.0)
+      expect(values["mem_usage_absolute_average"][start_time.iso8601]).to eq(2048.0)
     end
 
     it "returns empty values when RRD data is nil" do
@@ -177,9 +157,8 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
 
     it "does not include metrics with missing values" do
       incomplete_data = rrd_data.merge(
-        "cpu"      => nil,
-        "memused"  => nil,
-        "memtotal" => nil
+        "cpu"     => nil,
+        "memused" => nil
       )
 
       allow(capture).to receive(:fetch_rrd_data).and_return([incomplete_data])
@@ -194,25 +173,19 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
       invalid_data = rrd_data.merge(
         "cpu"      => "invalid",
         "diskread" => "invalid",
-        "memused"  => "invalid",
-        "memtotal" => "invalid"
+        "diskwrite"=> "invalid",
+        "memused"  => "invalid"
       )
 
       allow(capture).to receive(:fetch_rrd_data).and_return([invalid_data])
 
       expect do
-        capture.perf_capture_data(start_time, end_time)
+        _counters, values = capture.perf_capture_data(start_time, end_time)
+
+        expect(values).not_to have_key("cpu_usage_rate_average")
+        expect(values).not_to have_key("mem_usage_absolute_average")
+        expect(values).not_to have_key("disk_usage_rate_average")
       end.not_to raise_error
-    end
-
-    it "does not calculate memory percentage when total memory is zero" do
-      invalid_memory = rrd_data.merge("memtotal" => 0)
-
-      allow(capture).to receive(:fetch_rrd_data).and_return([invalid_memory])
-
-      _counters, values = capture.perf_capture_data(start_time, end_time)
-
-      expect(values).not_to have_key("mem_usage_absolute_average")
     end
 
     it "calculates disk usage when only one value is available" do
@@ -241,6 +214,39 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
       expect(values).not_to have_key("disk_usage_rate_average")
     end
 
+    it "calculates network usage when only netin is available" do
+      data = rrd_data.merge("netout" => nil)
+
+      allow(capture).to receive(:fetch_rrd_data).and_return([data])
+
+      _counters, values = capture.perf_capture_data(start_time, end_time)
+
+      expect(values["net_usage_rate_average"][start_time.iso8601]).to eq(4.0)
+    end
+
+    it "calculates network usage when only netout is available" do
+      data = rrd_data.merge("netin" => nil)
+
+      allow(capture).to receive(:fetch_rrd_data).and_return([data])
+
+      _counters, values = capture.perf_capture_data(start_time, end_time)
+
+      expect(values["net_usage_rate_average"][start_time.iso8601]).to eq(2.0)
+    end
+
+    it "skips network usage when both values are missing" do
+      data = rrd_data.merge(
+        "netin"  => nil,
+        "netout" => nil
+      )
+
+      allow(capture).to receive(:fetch_rrd_data).and_return([data])
+
+      _counters, values = capture.perf_capture_data(start_time, end_time)
+
+      expect(values).not_to have_key("net_usage_rate_average")
+    end
+
     it "raises an error for unsupported metric targets" do
       capture.instance_variable_set(:@perf_target, Object.new)
       allow(capture).to receive(:fetch_rrd_data).and_return([rrd_data])
@@ -252,21 +258,25 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
   end
 
   describe "#fetch_rrd_data" do
+    let(:ems) { double("EMS") }
+
     before do
-      capture.instance_variable_set(:@perf_ems, double("EMS"))
+      allow(host).to receive(:ext_management_system).and_return(ems)
+      allow(vm).to receive(:ext_management_system).and_return(ems)
     end
 
     it "requests RRD data for a host" do
       capture.instance_variable_set(:@perf_target, host)
 
-      expect(capture.instance_variable_get(:@perf_ems)).to receive(:request) do |*args|
-        expect(args).to eq([
-          :get,
-          "/nodes/node1/rrddata",
-          {:timeframe => "hour", :cf => "AVERAGE"}
-        ])
-        []
-      end
+      connection = double("Connection")
+
+      expect(ems).to receive(:with_provider_connection).and_yield(connection)
+
+      expect(connection).to receive(:request).with(
+        :get,
+        "/nodes/node1/rrddata",
+        {:timeframe => "hour", :cf => "AVERAGE"}
+      ).and_return([])
 
       capture.fetch_rrd_data
     end
@@ -274,16 +284,27 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
     it "requests RRD data for a VM" do
       capture.instance_variable_set(:@perf_target, vm)
 
-      expect(capture.instance_variable_get(:@perf_ems)).to receive(:request) do |*args|
-        expect(args).to eq([
-          :get,
-          "/nodes/node1/qemu/100/rrddata",
-          {:timeframe => "hour", :cf => "AVERAGE"}
-        ])
-        []
-      end
+      connection = double("Connection")
+
+      expect(ems).to receive(:with_provider_connection).and_yield(connection)
+
+      expect(connection).to receive(:request).with(
+        :get,
+        "/nodes/node1/qemu/100/rrddata",
+        {:timeframe => "hour", :cf => "AVERAGE"}
+      ).and_return([])
 
       capture.fetch_rrd_data
+    end
+
+    it "raises an error when the target has no EMS" do
+      allow(host).to receive(:ext_management_system).and_return(nil)
+
+      capture.instance_variable_set(:@perf_target, host)
+
+      expect do
+        capture.fetch_rrd_data
+      end.to raise_error("Target has no EMS")
     end
 
     it "raises an error when a host has no ems_ref" do
@@ -352,7 +373,7 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
       allow(host).to receive(:name).and_return("node1")
 
       allow(collector).to receive(:target).and_return(host)
-      allow(collector).to receive(:capture_targets).and_return([host])
+      allow(collector).to receive(:targets).and_return([host])
       allow(collector).to receive(:_log).and_return(
         double(:logger, :debug => nil)
       )
@@ -364,7 +385,7 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
           described_class::COUNTERS,
           {
             "cpu_usage_rate_average" => {timestamp => 50.0},
-            "memory_available_average" => {timestamp => 2.0}
+            "mem_usage_absolute_average" => {timestamp => 512.0}
           }
         ]
       )
@@ -376,7 +397,7 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
       expect(counters).to have_key("node1")
       expect(values["node1"][timestamp]).to eq(
         "cpu_usage_rate_average" => 50.0,
-        "memory_available_average" => 2.0
+        "mem_usage_absolute_average" => 512.0
       )
 
       expect(collector.instance_variable_get(:@perf_target)).to be_nil
@@ -387,7 +408,7 @@ describe ManageIQ::Providers::Proxmox::InfraManager::MetricsCapture do
       allow(host).to receive(:name).and_return("node1")
 
       allow(collector).to receive(:target).and_return(host)
-      allow(collector).to receive(:capture_targets).and_return([host])
+      allow(collector).to receive(:targets).and_return([host])
       allow(collector).to receive(:_log).and_return(
         double(
           :logger,
